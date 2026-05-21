@@ -10,6 +10,28 @@ export default function AuthLoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
+  const [validationErrors, setValidationErrors] = useState({});
+
+  const validateForm = () => {
+    const errors = {};
+
+    // Email validation
+    if (!formData.email || !formData.email.trim()) {
+      errors.email = 'Email address is required';
+    } else if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(formData.email.trim())) {
+      errors.email = 'Please enter a valid email address';
+    }
+
+    // Password validation
+    if (!formData.password || !formData.password.trim()) {
+      errors.password = 'Password is required';
+    } else if (formData.password.length < 8) {
+      errors.password = 'Password must be at least 8 characters';
+    }
+
+    setValidationErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -17,19 +39,35 @@ export default function AuthLoginPage() {
       ...prev,
       [name]: type === 'checkbox' ? checked : value
     }));
+    // Clear validation error for this field when user starts typing
+    if (validationErrors[name]) {
+      setValidationErrors(prev => ({
+        ...prev,
+        [name]: ''
+      }));
+    }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+
+    // Validate form before submission
+    if (!validateForm()) {
+      return;
+    }
+
     setLoading(true);
 
     try {
+      // Normalize email: trim and convert to lowercase
+      const normalizedEmail = formData.email.trim().toLowerCase();
+
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: formData.email,
+          email: normalizedEmail,
           password: formData.password,
           remember_me: formData.rememberMe
         })
@@ -38,11 +76,22 @@ export default function AuthLoginPage() {
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || 'Login failed');
+        // Handle specific error messages
+        if (response.status === 401) {
+          setError('Invalid email or password. Please try again.');
+        } else if (response.status === 403) {
+          setError(data.error || 'Your account has been deactivated. Please contact support.');
+        } else if (response.status === 400) {
+          setError(data.error || 'Please check your input and try again.');
+        } else {
+          setError(data.error || 'Login failed. Please try again later.');
+        }
+        return;
       }
 
       // Store token and user
       localStorage.setItem('auth_token', data.access_token);
+      localStorage.setItem('refresh_token', data.refresh_token);
       localStorage.setItem('auth_user', JSON.stringify(data.user));
 
       // Redirect based on role
@@ -54,7 +103,8 @@ export default function AuthLoginPage() {
 
       window.location.href = redirectMap[data.user.role] || '/dashboard';
     } catch (err) {
-      setError(err.message);
+      console.error('Login error:', err);
+      setError('An unexpected error occurred. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -101,10 +151,16 @@ export default function AuthLoginPage() {
                 name="email"
                 value={formData.email}
                 onChange={handleChange}
-                required
-                className="w-full px-4 py-3 bg-white/5 border border-white/20 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500/50 focus:bg-white/10 transition"
+                className={`w-full px-4 py-3 bg-white/5 border rounded-lg text-white placeholder-gray-500 focus:outline-none focus:bg-white/10 transition ${
+                  validationErrors.email
+                    ? 'border-red-500/50 focus:border-red-500/50'
+                    : 'border-white/20 focus:border-cyan-500/50'
+                }`}
                 placeholder="you@example.com"
               />
+              {validationErrors.email && (
+                <p className="mt-1 text-sm text-red-300">{validationErrors.email}</p>
+              )}
             </div>
 
             {/* Password Input */}
@@ -119,8 +175,11 @@ export default function AuthLoginPage() {
                   name="password"
                   value={formData.password}
                   onChange={handleChange}
-                  required
-                  className="w-full px-4 py-3 bg-white/5 border border-white/20 rounded-lg text-white placeholder-gray-500 focus:outline-none focus:border-cyan-500/50 focus:bg-white/10 transition"
+                  className={`w-full px-4 py-3 bg-white/5 border rounded-lg text-white placeholder-gray-500 focus:outline-none focus:bg-white/10 transition pr-10 ${
+                    validationErrors.password
+                      ? 'border-red-500/50 focus:border-red-500/50'
+                      : 'border-white/20 focus:border-cyan-500/50'
+                  }`}
                   placeholder="••••••••"
                 />
                 <button
@@ -131,6 +190,9 @@ export default function AuthLoginPage() {
                   {passwordVisible ? '👁️' : '👁️‍🗨️'}
                 </button>
               </div>
+              {validationErrors.password && (
+                <p className="mt-1 text-sm text-red-300">{validationErrors.password}</p>
+              )}
             </div>
 
             {/* Remember Me */}

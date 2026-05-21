@@ -48,49 +48,59 @@ def register():
         
         # Validate required fields
         required_fields = ['full_name', 'email', 'mobile', 'password', 'confirm_password', 'role']
-        missing = [f for f in required_fields if f not in data]
+        missing = [f for f in required_fields if f not in data or not data.get(f)]
         if missing:
-            return jsonify({'error': f'Missing fields: {", ".join(missing)}'}), 400
+            logger.warning(f"Registration attempt with missing fields: {missing}")
+            return jsonify({'error': f'Missing required fields: {", ".join(missing)}'}), 400
         
         # Validate email
-        if not InputValidators.validate_email(data['email']):
+        normalized_email = InputValidators.normalize_email(data['email'])
+        if not normalized_email or not InputValidators.validate_email(normalized_email):
+            logger.warning(f"Registration attempt with invalid email: {data['email']}")
             return jsonify({'error': 'Invalid email format'}), 400
         
         # Validate mobile
         if not InputValidators.validate_mobile(data['mobile']):
-            return jsonify({'error': 'Invalid mobile number format'}), 400
+            logger.warning(f"Registration attempt with invalid mobile: {data['mobile']}")
+            return jsonify({'error': 'Invalid mobile number format (must be 10 digits)'}), 400
         
         # Validate full name
         if not InputValidators.validate_full_name(data['full_name']):
-            return jsonify({'error': 'Invalid full name'}), 400
+            logger.warning(f"Registration attempt with invalid full name: {data['full_name']}")
+            return jsonify({'error': 'Full name must be 2-100 characters and contain only letters'}), 400
         
         # Validate passwords match
         if data['password'] != data['confirm_password']:
+            logger.warning("Registration attempt with mismatched passwords")
             return jsonify({'error': 'Passwords do not match'}), 400
         
         # Validate password strength
         pwd_validation = PasswordUtils.validate_password_strength(data['password'])
         if not pwd_validation['valid']:
             return jsonify({
-                'error': 'Password does not meet requirements',
+                'error': 'Password does not meet strength requirements',
                 'requirements': pwd_validation['errors']
             }), 400
         
         # Validate role
-        if data['role'] not in ['citizen', 'traffic_officer', 'admin']:
-            return jsonify({'error': 'Invalid role'}), 400
+        valid_roles = ['citizen', 'traffic_officer', 'admin']
+        if data['role'] not in valid_roles:
+            logger.warning(f"Registration attempt with invalid role: {data['role']}")
+            return jsonify({'error': f'Invalid role. Must be one of: {", ".join(valid_roles)}'}), 400
         
         # Validate optional fields if provided
-        if 'address' in data and not InputValidators.validate_address(data['address']):
-            return jsonify({'error': 'Invalid address'}), 400
+        if 'address' in data and data['address'] and not InputValidators.validate_address(data['address']):
+            logger.warning("Registration attempt with invalid address")
+            return jsonify({'error': 'Address must be 5-500 characters'}), 400
         
-        if 'vehicle_number' in data and not InputValidators.validate_vehicle_number(data['vehicle_number']):
+        if 'vehicle_number' in data and data['vehicle_number'] and not InputValidators.validate_vehicle_number(data['vehicle_number']):
+            logger.warning(f"Registration attempt with invalid vehicle number: {data['vehicle_number']}")
             return jsonify({'error': 'Invalid vehicle number format'}), 400
         
         # Create user
         result = user_manager.create_user(
             full_name=data['full_name'],
-            email=data['email'],
+            email=normalized_email,
             mobile=data['mobile'],
             password=data['password'],
             role=data['role'],
@@ -100,17 +110,19 @@ def register():
         
         if 'error' in result:
             status_code = 409 if result.get('code') in ['EMAIL_EXISTS', 'MOBILE_EXISTS'] else 400
+            logger.warning(f"Registration failed: {result.get('error')}")
             return jsonify(result), status_code
         
+        logger.info(f"User registered successfully: {normalized_email}")
         return jsonify({
             'success': True,
-            'message': 'Registration successful',
+            'message': 'Registration successful. Please log in.',
             'user': result
         }), 201
     
     except Exception as e:
-        logger.error(f"Registration error: {e}")
-        return jsonify({'error': 'Registration failed'}), 500
+        logger.error(f"Unexpected registration error: {e}", exc_info=True)
+        return jsonify({'error': 'Registration failed. Please try again.'}), 500
 
 
 @auth_bp.route('/login', methods=['POST'])
@@ -126,25 +138,47 @@ def login():
     try:
         data = InputValidators.sanitize_input(request.get_json() or {})
         
-        # Validate required fields
+        # Validate required fields are present
         if 'email' not in data or 'password' not in data:
+            logger.warning("Login attempt with missing email or password")
             return jsonify({'error': 'Email and password are required'}), 400
         
-        # Get user
-        user = user_manager.get_user_by_email(data['email'])
+        # Validate fields are not empty
+        email_valid, email_err = InputValidators.validate_not_empty(data.get('email'), 'Email')
+        if not email_valid:
+            logger.warning(f"Login attempt with empty email: {email_err}")
+            return jsonify({'error': email_err}), 400
+        
+        password_valid, password_err = InputValidators.validate_not_empty(data.get('password'), 'Password')
+        if not password_valid:
+            logger.warning(f"Login attempt with empty password: {password_err}")
+            return jsonify({'error': password_err}), 400
+        
+        # Normalize email
+        normalized_email = InputValidators.normalize_email(data['email'])
+        if not normalized_email or not InputValidators.validate_email(normalized_email):
+            logger.warning(f"Login attempt with invalid email format: {data['email']}")
+            return jsonify({'error': 'Invalid email format'}), 400
+        
+        # Get user by normalized email
+        user = user_manager.get_user_by_email(normalized_email)
         if not user:
-            return jsonify({'error': 'Invalid credentials'}), 401
+            logger.warning(f"Login attempt with non-existent email: {normalized_email}")
+            return jsonify({'error': 'Invalid email or password'}), 401
         
         # Check if user is active
         if not user['is_active']:
-            return jsonify({'error': 'Account is inactive'}), 403
+            logger.warning(f"Login attempt with inactive account: {normalized_email}")
+            return jsonify({'error': 'Account is inactive. Please contact support.'}), 403
         
-        # Verify password
+        # Verify password (case-sensitive)
         if not PasswordUtils.verify_password(data['password'], user['password_hash']):
-            return jsonify({'error': 'Invalid credentials'}), 401
+            logger.warning(f"Login attempt with wrong password: {normalized_email}")
+            return jsonify({'error': 'Invalid email or password'}), 401
         
         # Update last login
         user_manager.update_last_login(user['id'])
+        logger.info(f"User logged in successfully: {normalized_email}")
         
         # Create tokens
         remember_me = data.get('remember_me', False)
@@ -171,8 +205,8 @@ def login():
         }), 200
     
     except Exception as e:
-        logger.error(f"Login error: {e}")
-        return jsonify({'error': 'Login failed'}), 500
+        logger.error(f"Unexpected login error: {e}", exc_info=True)
+        return jsonify({'error': 'Authentication failed. Please try again.'}), 500
 
 
 @auth_bp.route('/refresh', methods=['POST'])

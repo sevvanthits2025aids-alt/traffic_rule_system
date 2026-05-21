@@ -89,8 +89,17 @@ class InputValidators:
     @staticmethod
     def validate_email(email):
         """Validate email format"""
+        if not email or not isinstance(email, str):
+            return False
         pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
-        return re.match(pattern, email) is not None
+        return re.match(pattern, email.strip()) is not None
+    
+    @staticmethod
+    def normalize_email(email):
+        """Normalize email to lowercase and trim whitespace"""
+        if not email or not isinstance(email, str):
+            return None
+        return email.strip().lower()
     
     @staticmethod
     def validate_mobile(mobile):
@@ -123,14 +132,26 @@ class InputValidators:
     
     @staticmethod
     def sanitize_input(data):
-        """Sanitize input data"""
+        """Sanitize input data - trim whitespace and validate"""
+        if not data or not isinstance(data, dict):
+            return {}
+        
         sanitized = {}
         for key, value in data.items():
-            if isinstance(value, str):
+            if value is None:
+                sanitized[key] = None
+            elif isinstance(value, str):
                 sanitized[key] = value.strip()
             else:
                 sanitized[key] = value
         return sanitized
+    
+    @staticmethod
+    def validate_not_empty(field_value, field_name):
+        """Validate that a field is not empty"""
+        if field_value is None or (isinstance(field_value, str) and not field_value.strip()):
+            return False, f"{field_name} cannot be empty"
+        return True, None
 
 
 # ============== USER MODEL ==============
@@ -186,6 +207,17 @@ class UserManager:
     def create_user(self, full_name, email, mobile, password, role='citizen', address=None, vehicle_number=None):
         """Create a new user"""
         try:
+            # Normalize and validate inputs
+            normalized_email = InputValidators.normalize_email(email)
+            if not normalized_email:
+                return {'error': 'Invalid email format', 'code': 'INVALID_EMAIL'}
+            
+            if not email or not isinstance(email, str) or not email.strip():
+                return {'error': 'Email cannot be empty', 'code': 'EMPTY_EMAIL'}
+            
+            if not password or not isinstance(password, str) or not password.strip():
+                return {'error': 'Password cannot be empty', 'code': 'EMPTY_PASSWORD'}
+            
             password_hash = PasswordUtils.hash_password(password)
             
             conn = sqlite3.connect(self.db_path)
@@ -194,14 +226,14 @@ class UserManager:
             cursor.execute('''
                 INSERT INTO users (full_name, email, mobile, password_hash, role, address, vehicle_number)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-            ''', (full_name, email, mobile, password_hash, role, address, vehicle_number))
+            ''', (full_name, normalized_email, mobile, password_hash, role, address, vehicle_number))
             
             conn.commit()
             user_id = cursor.lastrowid
             conn.close()
             
-            logger.info(f"User created: {email}")
-            return {'id': user_id, 'email': email, 'role': role}
+            logger.info(f"User created: {normalized_email}")
+            return {'id': user_id, 'email': normalized_email, 'role': role}
         
         except sqlite3.IntegrityError as e:
             if 'email' in str(e):
@@ -215,13 +247,21 @@ class UserManager:
             return {'error': 'Database error', 'code': 'DB_ERROR'}
     
     def get_user_by_email(self, email):
-        """Get user by email"""
+        """Get user by email (case-insensitive)"""
         try:
+            if not email or not isinstance(email, str):
+                logger.warning("Invalid email format in get_user_by_email")
+                return None
+            
+            normalized_email = InputValidators.normalize_email(email)
+            if not normalized_email:
+                return None
+            
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
             cursor = conn.cursor()
             
-            cursor.execute('SELECT * FROM users WHERE email = ?', (email,))
+            cursor.execute('SELECT * FROM users WHERE LOWER(email) = ?', (normalized_email,))
             user = cursor.fetchone()
             conn.close()
             

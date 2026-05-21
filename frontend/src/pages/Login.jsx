@@ -4,32 +4,102 @@ import axios from 'axios'
 export default function Login({ onLogin }) {
   const [userId, setUserId] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('Traffic Officer')
+  const [role, setRole] = useState('traffic_officer')
   const [remember, setRemember] = useState(true)
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
+  const [validationErrors, setValidationErrors] = useState({})
+
+  const validateForm = () => {
+    const errors = {}
+
+    // User ID validation (treat as email)
+    if (!userId || !userId.trim()) {
+      errors.userId = 'Email/User ID is required'
+    } else if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(userId.trim())) {
+      errors.userId = 'Please enter a valid email address'
+    }
+
+    // Password validation
+    if (!password || !password.trim()) {
+      errors.password = 'Password is required'
+    } else if (password.length < 8) {
+      errors.password = 'Password must be at least 8 characters'
+    }
+
+    // Role validation
+    const validRoles = ['citizen', 'traffic_officer', 'admin']
+    if (!role || !validRoles.includes(role)) {
+      errors.role = 'Please select a valid role'
+    }
+
+    setValidationErrors(errors)
+    return Object.keys(errors).length === 0
+  }
 
   const handleSubmit = async (event) => {
     event.preventDefault()
     setError(null)
-    if (!userId.trim() || !password.trim()) {
-      setError('Enter both User ID and Password to continue.')
+
+    if (!validateForm()) {
       return
     }
 
     setLoading(true)
     try {
+      // Normalize email: trim and convert to lowercase
+      const normalizedEmail = userId.trim().toLowerCase()
+
       const response = await axios.post('/api/auth/login', {
-        user_id: userId,
+        email: normalizedEmail,
         password,
         role,
+        remember_me: remember
       })
-      onLogin(response.data.token, response.data.user, remember)
+
+      onLogin(response.data.access_token, response.data.user, remember)
+      localStorage.setItem('auth_token', response.data.access_token)
+      localStorage.setItem('refresh_token', response.data.refresh_token)
+      localStorage.setItem('auth_user', JSON.stringify(response.data.user))
     } catch (err) {
-      setError(err.response?.data?.error || 'Login failed. Check your credentials.')
+      const errorMessage = err.response?.data?.error || 'Login failed. Check your credentials.'
+      
+      // Provide specific error messages based on status
+      if (err.response?.status === 401) {
+        setError('Invalid email or password. Please try again.')
+      } else if (err.response?.status === 403) {
+        setError('Your account has been deactivated. Please contact support.')
+      } else if (err.response?.status === 400) {
+        setError(errorMessage)
+      } else {
+        setError(errorMessage)
+      }
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleInputChange = (field, value) => {
+    switch (field) {
+      case 'userId':
+        setUserId(value)
+        break
+      case 'password':
+        setPassword(value)
+        break
+      case 'role':
+        setRole(value)
+        break
+      default:
+        break
+    }
+    // Clear validation error for this field
+    if (validationErrors[field]) {
+      setValidationErrors(prev => ({
+        ...prev,
+        [field]: ''
+      }))
     }
   }
 
@@ -75,16 +145,23 @@ export default function Login({ onLogin }) {
 
           <form className="space-y-5" onSubmit={handleSubmit}>
             <div className="space-y-3">
-              <label className="text-sm text-gray-300">User ID</label>
+              <label className="text-sm text-gray-300">Email Address</label>
               <div className="relative">
                 <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-cyan-300/80">👤</span>
                 <input
                   value={userId}
-                  onChange={(e) => setUserId(e.target.value)}
-                  placeholder="Enter User ID"
-                  className="input-glass w-full rounded-3xl border border-white/10 bg-white/5 px-12 py-4 text-sm text-white outline-none transition focus:border-cyan-400/70"
+                  onChange={(e) => handleInputChange('userId', e.target.value)}
+                  placeholder="Enter your email"
+                  className={`input-glass w-full rounded-3xl border bg-white/5 px-12 py-4 text-sm text-white outline-none transition ${
+                    validationErrors.userId
+                      ? 'border-red-500/50 focus:border-red-500/50'
+                      : 'border-white/10 focus:border-cyan-400/70'
+                  }`}
                 />
               </div>
+              {validationErrors.userId && (
+                <p className="text-sm text-red-300">{validationErrors.userId}</p>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -94,9 +171,13 @@ export default function Login({ onLogin }) {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => handleInputChange('password', e.target.value)}
                   placeholder="Enter Password"
-                  className="input-glass w-full rounded-3xl border border-white/10 bg-white/5 px-12 py-4 text-sm text-white outline-none transition focus:border-cyan-400/70"
+                  className={`input-glass w-full rounded-3xl border bg-white/5 px-12 py-4 text-sm text-white outline-none transition pr-32 ${
+                    validationErrors.password
+                      ? 'border-red-500/50 focus:border-red-500/50'
+                      : 'border-white/10 focus:border-cyan-400/70'
+                  }`}
                 />
                 <button
                   type="button"
@@ -106,20 +187,29 @@ export default function Login({ onLogin }) {
                   {showPassword ? 'Hide' : 'Show'}
                 </button>
               </div>
+              {validationErrors.password && (
+                <p className="text-sm text-red-300">{validationErrors.password}</p>
+              )}
             </div>
 
             <div className="space-y-3">
               <label className="text-sm text-gray-300">Access Role</label>
               <select
                 value={role}
-                onChange={(e) => setRole(e.target.value)}
-                className="input-glass w-full rounded-3xl border border-white/10 bg-white/5 px-5 py-4 text-sm text-white outline-none transition focus:border-cyan-400/70"
+                onChange={(e) => handleInputChange('role', e.target.value)}
+                className={`input-glass w-full rounded-3xl border bg-white/5 px-5 py-4 text-sm text-white outline-none transition ${
+                  validationErrors.role
+                    ? 'border-red-500/50 focus:border-red-500/50'
+                    : 'border-white/10 focus:border-cyan-400/70'
+                }`}
               >
-                <option>Traffic Officer</option>
-                <option>Public User</option>
-                <option>Admin</option>
-                <option>Emergency Control Staff</option>
+                <option value="citizen">Public User</option>
+                <option value="traffic_officer">Traffic Officer</option>
+                <option value="admin">Admin</option>
               </select>
+              {validationErrors.role && (
+                <p className="text-sm text-red-300">{validationErrors.role}</p>
+              )}
             </div>
 
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
